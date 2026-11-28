@@ -84,11 +84,18 @@ Singleton {
         if (pw < root.minSelection || ph < root.minSelection)
             return;
 
-        // Small selections benefit from a 2x upscale; full-screen crops do not.
-        const upscale = ph < 240 ? "-resize 200%" : "";
-        const script = 'set -o pipefail; magick "$1" -crop "$2" +repage '
-            + "-colorspace Gray " + upscale + ' png:- | tesseract stdin stdout '
-            + '-l "$3" --psm 6 --oem 1';
+        const script = 'set -o pipefail; tmp=$(mktemp -d) || exit 1; '
+            + 'trap \'rm -rf "$tmp"\' EXIT; '
+            + 'magick "$1" -crop "$2" +repage -colorspace Gray "$tmp/gray.png" || exit 1; '
+            + 'magick "$tmp/gray.png" -normalize -resize 200% -sharpen 0x1 "$tmp/enhanced.png" || exit 1; '
+            + 'magick "$tmp/gray.png" -resize 200% -lat 31x31+10% "$tmp/adaptive.png" || exit 1; '
+            + 'images=(gray enhanced adaptive enhanced); psms=(6 6 6 11); best=-1; selected=0; '
+            + 'for i in 0 1 2 3; do '
+            + 'tesseract "$tmp/${images[$i]}.png" stdout -l "$3" --psm "${psms[$i]}" --oem 1 tsv > "$tmp/$i.tsv" 2>/dev/null; '
+            + 'score=$(awk -F "\\t" \'$1 == 5 && $11 >= 0 { sum += $11; count++ } END { if (count) print sum / count; else print -1 }\' "$tmp/$i.tsv"); '
+            + 'if awk -v score="$score" -v best="$best" \'BEGIN { exit !(score > best) }\'; then best="$score"; selected=$i; fi; '
+            + 'done; tesseract "$tmp/${images[$selected]}.png" stdout -l "$3" '
+            + '--psm "${psms[$selected]}" --oem 1';
 
         root.phase = "ocr";
         ocrProc._text = "";
@@ -229,7 +236,7 @@ Singleton {
     Timer {
         id: ocrTimeout
 
-        interval: 20000
+        interval: 60000
         onTriggered: {
             if (root.phase !== "ocr")
                 return;
