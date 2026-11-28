@@ -24,7 +24,17 @@ for file in "${qml_files[@]}"; do
         exit 1
     fi
 done
-bash -n scripts/check-environment scripts/check-project
+
+mapfile -d '' shell_files < <(find scripts -type f -print0)
+for file in "${shell_files[@]}"; do
+    if ! bash -n "$file" >"$lint_log" 2>&1; then
+        cat "$lint_log" >&2
+        exit 1
+    fi
+done
+
+./scripts/ocr-selftest || exit 1
+
 for entry in './scripts/check-environment' './scripts/check-project'; do
     if ! grep -Fq "$entry" README.md; then
         printf 'README.md does not document %s.\n' "$entry" >&2

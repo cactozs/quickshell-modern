@@ -49,6 +49,14 @@ if command -v tesseract >/dev/null 2>&1; then
     done
 fi
 
+pipeline="$(cd "$(dirname "$0")" && pwd)/ocr-pipeline.sh"
+if [[ -r $pipeline ]]; then
+    printf '  ✓ %-16s %s\n' "ocr-pipeline.sh" "OCR recognition pipeline"
+else
+    printf '  ✗ %-16s %s — restore it from the repository\n' "ocr-pipeline.sh" "OCR recognition pipeline"
+    missing=$((missing + 1))
+fi
+
 if command -v fc-match >/dev/null 2>&1; then
     for font in 'Google Sans' 'Material Symbols Rounded'; do
         if ! fc-match "$font" | grep -Fq "$font"; then

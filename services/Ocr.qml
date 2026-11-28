@@ -6,14 +6,22 @@ import Quickshell.Io
 import QtQuick
 
 // Region OCR: `grim` freezes the focused output while the overlay is still
-// hidden, OcrOverlay lets the user drag a rectangle, ImageMagick crops it and
-// Tesseract reads it. The text is copied with wl-copy and shown in a
-// notification. `qs ipc call ocr startOn <screen>` opens it.
+// hidden, OcrOverlay lets the user drag a rectangle and scripts/ocr-pipeline.sh
+// crops it and reads it with Tesseract. The text is copied with wl-copy and
+// shown in a notification. `qs ipc call ocr startOn <screen>` opens it.
 Singleton {
     id: root
 
     readonly property string languages: Quickshell.env("QS_OCR_LANGS") || "rus+est+eng"
     readonly property int minSelection: 8
+
+    // The pipeline lives in a script so it can be tested on its own; the
+    // fallback keeps OCR working when the script is missing.
+    readonly property string pipelinePath: Quickshell.shellDir + "/scripts/ocr-pipeline.sh"
+    property bool pipelineAvailable: true
+    readonly property string fallbackScript: "magick \"$1\" -crop \"$2\" +repage "
+        + "-colorspace Gray -normalize -resize 175% -bordercolor white -border 20 png:- "
+        + "| tesseract stdin stdout -l \"$3\" --psm 6 --oem 1 2>/dev/null"
 
     readonly property string runtimeDir: {
         const dir = Quickshell.env("XDG_RUNTIME_DIR") || "";
@@ -84,24 +92,14 @@ Singleton {
         if (pw < root.minSelection || ph < root.minSelection)
             return;
 
-        const script = 'set -o pipefail; tmp=$(mktemp -d) || exit 1; '
-            + 'trap \'rm -rf "$tmp"\' EXIT; '
-            + 'magick "$1" -crop "$2" +repage -colorspace Gray "$tmp/gray.png" || exit 1; '
-            + 'magick "$tmp/gray.png" -normalize -resize 200% -sharpen 0x1 "$tmp/enhanced.png" || exit 1; '
-            + 'magick "$tmp/gray.png" -resize 200% -lat 31x31+10% "$tmp/adaptive.png" || exit 1; '
-            + 'images=(gray enhanced adaptive enhanced); psms=(6 6 6 11); best=-1; selected=0; '
-            + 'for i in 0 1 2 3; do '
-            + 'tesseract "$tmp/${images[$i]}.png" stdout -l "$3" --psm "${psms[$i]}" --oem 1 tsv > "$tmp/$i.tsv" 2>/dev/null; '
-            + 'score=$(awk -F "\\t" \'$1 == 5 && $11 >= 0 { sum += $11; count++ } END { if (count) print sum / count; else print -1 }\' "$tmp/$i.tsv"); '
-            + 'if awk -v score="$score" -v best="$best" \'BEGIN { exit !(score > best) }\'; then best="$score"; selected=$i; fi; '
-            + 'done; tesseract "$tmp/${images[$selected]}.png" stdout -l "$3" '
-            + '--psm "${psms[$selected]}" --oem 1';
+        const geometry = pw + "x" + ph + "+" + px + "+" + py;
 
         root.phase = "ocr";
         ocrProc._text = "";
         ocrProc._err = "";
-        ocrProc.command = ["bash", "-c", script, "sh", root.imagePath,
-            pw + "x" + ph + "+" + px + "+" + py, root.languages];
+        ocrProc.command = root.pipelineAvailable
+            ? ["bash", root.pipelinePath, root.imagePath, geometry, root.languages]
+            : ["bash", "-c", root.fallbackScript, "sh", root.imagePath, geometry, root.languages];
         ocrProc.running = true;
         ocrTimeout.restart();
     }
@@ -125,8 +123,11 @@ Singleton {
     }
 
     function preview(text: string): string {
-        const clean = text.replace(/\s+/g, " ").trim();
-        return clean.length > 120 ? clean.substring(0, 117) + "..." : clean;
+        const lines = text.split("\n")
+            .map(line => line.trim())
+            .filter(line => line !== "");
+        const clean = lines.join(" · ");
+        return clean.length > 140 ? clean.substring(0, 137) + "..." : clean;
     }
 
     function _finish(): void {
@@ -166,6 +167,21 @@ Singleton {
         }
     }
 
+    // Looks for the pipeline script once at startup so OCR can fall back to a
+    // plain single-pass recognition when the config is incomplete.
+    Process {
+        id: pipelineProbe
+
+        command: ["test", "-r", root.pipelinePath]
+        running: true
+
+        onExited: (exitCode, exitStatus) => {
+            root.pipelineAvailable = exitCode === 0;
+            if (!root.pipelineAvailable)
+                console.warn("OCR:", root.pipelinePath + " is missing, using the fallback");
+        }
+    }
+
     Process {
         id: ocrProc
 
@@ -186,10 +202,15 @@ Singleton {
             ocrTimeout.stop();
 
             const text = ocrProc._text.trim();
+            if (exitCode === 2) {
+                root.notify("OCR", "No text found");
+                root._finish();
+                return;
+            }
             if (exitCode !== 0) {
                 const err = ocrProc._err.trim();
                 if (err !== "")
-                    console.warn("OCR tesseract:", err);
+                    console.warn("OCR pipeline:", err);
                 root.notify("OCR", "Text recognition failed");
                 root._finish();
                 return;

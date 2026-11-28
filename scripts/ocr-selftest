@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Regression test for the OCR pipeline.
+#
+# Renders synthetic screenshots with known text, runs scripts/ocr-pipeline.sh on
+# the text region and compares the result with the original. It catches the
+# failures that are easy to introduce and hard to notice: a wrong preprocessing
+# order, a broken candidate selection, a lost language or a missing variant.
+set -uo pipefail
+
+root=$(cd "$(dirname "$0")" && pwd)
+pipeline="$root/ocr-pipeline.sh"
+
+if ! command -v magick >/dev/null 2>&1 || ! command -v tesseract >/dev/null 2>&1; then
+    printf 'OCR self-test skipped (magick and tesseract are required)\n'
+    exit 0
+fi
+
+if [[ ! -r $pipeline ]]; then
+    printf 'OCR self-test failed: %s is missing\n' "$pipeline" >&2
+    exit 1
+fi
+
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+# Pick a font that can actually draw the sample text.
+font_list=$(magick -list font 2>/dev/null)
+font=""
+for candidate in DejaVu-Sans Liberation-Sans Noto-Sans FreeSans; do
+    if grep -q "Font: $candidate$" <<<"$font_list"; then
+        font=$candidate
+        break
+    fi
+done
+
+if [[ -z $font ]]; then
+    printf 'OCR self-test skipped (no usable font found)\n'
+    exit 0
+fi
+
+# Normalizes whitespace so line breaks and spacing differences do not count.
+normalize() {
+    tr '\n' ' ' <"$1" | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//'
+}
+
+# Character level similarity (LCS based), 1.0 means identical.
+similarity() {
+    awk '
+        FNR == NR { a = a $0; next }
+        { b = b $0 }
+        END {
+            na = length(a)
+            nb = length(b)
+            if (na == 0 && nb == 0) { print "1.0"; exit }
+            if (na == 0 || nb == 0) { print "0.0"; exit }
+            split(a, A, "")
+            split(b, B, "")
+            for (i = 1; i <= nb; i++) prev[i] = 0
+            for (i = 1; i <= na; i++) {
+                cur[0] = 0
+                for (j = 1; j <= nb; j++) {
+                    if (substr(A[i], 1, 1) == substr(B[j], 1, 1))
+                        cur[j] = prev[j - 1] + 1
+                    else
+                        cur[j] = (prev[j] > cur[j - 1] ? prev[j] : cur[j - 1])
+                }
+                for (j = 0; j <= nb; j++) prev[j] = cur[j]
+            }
+            printf "%.4f", 2 * prev[nb] / (na + nb)
+        }' "$1" "$2"
+}
+
+failures=0
+cases=0
+
+# check <name> <expected-text> <pointsize> <background> <foreground> [font]
+check() {
+    local name=$1 expected=$2 pointsize=$3 background=$4 foreground=$5
+    local canvas="$tmp/$name.png"
+    local block="$tmp/$name-block.png"
+    local expected_file="$tmp/$name-expected.txt"
+    local result_file="$tmp/$name-result.txt"
+    local geometry width height offset_x offset_y score
+
+    cases=$((cases + 1))
+    printf '%s' "$expected" >"$expected_file"
+
+    if ! magick -background "$background" -fill "$foreground" -font "$font" \
+        -pointsize "$pointsize" "label:$expected" "$block" 2>/dev/null; then
+        printf '  ✗ %-22s could not render the sample\n' "$name"
+        failures=$((failures + 1))
+        return
+    fi
+
+    # Compose the text block into a larger canvas, like a real screenshot.
+    magick -size 1200x700 "xc:$background" "$block" -geometry +180+160 \
+        -composite "$canvas" 2>/dev/null
+
+    geometry=$(magick "$block" -trim -format '%wx%h%X%Y' info: 2>/dev/null)
+    if [[ ! $geometry =~ ^([0-9]+)x([0-9]+)\+([0-9]+)\+([0-9]+)$ ]]; then
+        printf '  ✗ %-22s could not measure the sample\n' "$name"
+        failures=$((failures + 1))
+        return
+    fi
+    width=${BASH_REMATCH[1]}
+    height=${BASH_REMATCH[2]}
+    offset_x=$((180 + BASH_REMATCH[3]))
+    offset_y=$((160 + BASH_REMATCH[4]))
+
+    if ! bash "$pipeline" "$canvas" "${width}x${height}+${offset_x}+${offset_y}" \
+        "rus+est+eng" >"$result_file" 2>"$tmp/$name.err"; then
+        printf '  ✗ %-22s the pipeline failed\n' "$name"
+        sed 's/^/      /' "$tmp/$name.err"
+        failures=$((failures + 1))
+        return
+    fi
+
+    score=$(similarity "$expected_file" "$result_file")
+    if awk -v s="$score" 'BEGIN { exit !(s >= 0.95) }'; then
+        printf '  ✓ %-22s similarity=%s\n' "$name" "$score"
+    else
+        printf '  ✗ %-22s similarity=%s (expected %s)\n' "$name" "$score" "$(normalize "$expected_file")"
+        printf '      got      %s\n' "$(normalize "$result_file")"
+        failures=$((failures + 1))
+    fi
+}
+
+printf 'OCR self-test\n'
+
+check "light-block" $'Привет, мир! Это тест распознавания текста.\nСъешь же ещё этих мягких булок.' 16 white black
+check "dark-block" $'Привет, мир! Это тест распознавания текста.\nСъешь же ещё этих мягких булок.' 16 "#1d2021" "#ebdbb2"
+check "small-line" 'Точность распознавания: 98,4%' 12 white black
+check "english-block" $'The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs.' 16 white black
+check "low-contrast" $'Съешь же ещё этих мягких французских булок.' 16 "#8a8a8a" "#b9b9b9"
+
+if (( failures > 0 )); then
+    printf '%d of %d OCR sample(s) failed.\n' "$failures" "$cases"
+    exit 1
+fi
+
+printf 'All %d OCR samples look good.\n' "$cases"
+exit 0
