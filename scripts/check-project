@@ -25,15 +25,24 @@ for file in "${qml_files[@]}"; do
     fi
 done
 
-mapfile -d '' shell_files < <(find scripts -type f -print0)
-for file in "${shell_files[@]}"; do
-    if ! bash -n "$file" >"$lint_log" 2>&1; then
+while IFS= read -r -d '' file; do
+    if head -n 1 "$file" | grep -q 'bash'; then
+        if ! bash -n "$file" >"$lint_log" 2>&1; then
+            cat "$lint_log" >&2
+            exit 1
+        fi
+    fi
+done < <(find scripts -type f -print0)
+
+python_files=(scripts/ocr-pipeline.py scripts/ocr-rapid.py scripts/ocr-selftest)
+for file in "${python_files[@]}"; do
+    if ! python3 -m py_compile "$file" >"$lint_log" 2>&1; then
         cat "$lint_log" >&2
         exit 1
     fi
 done
 
-./scripts/ocr-selftest || exit 1
+./scripts/ocr-selftest --require || exit 1
 
 for entry in './scripts/check-environment' './scripts/check-project'; do
     if ! grep -Fq "$entry" README.md; then

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Install the optional neural OCR engine without touching system Python packages.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+venv="$root/.venv-ocr"
+
+python3 -m venv "$venv"
+PIP_NO_CACHE_DIR=1 "$venv/bin/python" -m pip install -r "$root/scripts/ocr-requirements.txt"
+printf 'RapidOCR is ready. Models are downloaded on first use into %s/.cache/ocr.\n' "$root"

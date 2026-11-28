@@ -26,6 +26,7 @@ check wl-copy 'copying clipboard entries' 'wl-clipboard'
 check grim 'OCR region capture' 'grim'
 check magick 'OCR image cropping' 'imagemagick'
 check tesseract 'OCR text recognition' 'tesseract'
+check python3 'OCR pipeline and benchmark' 'python'
 check brightnessctl 'backlight slider' 'brightnessctl'
 check nmcli 'Wi-Fi controls' 'networkmanager'
 check bluetoothctl 'Bluetooth controls' 'bluez-utils'
@@ -55,6 +56,13 @@ if [[ -r $pipeline ]]; then
 else
     printf '  ✗ %-16s %s — restore it from the repository\n' "ocr-pipeline.sh" "OCR recognition pipeline"
     missing=$((missing + 1))
+fi
+
+rapid_python="$(cd "$(dirname "$0")/.." && pwd)/.venv-ocr/bin/python"
+if [[ -x $rapid_python ]]; then
+    printf '  ✓ %-16s %s\n' "rapidocr" "optional neural OCR engine (.venv-ocr)"
+else
+    printf '  · %-16s %s — run: ./scripts/ocr-setup\n' "rapidocr" "optional neural OCR engine (Tesseract fallback still works)"
 fi
 
 if command -v fc-match >/dev/null 2>&1; then

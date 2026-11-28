@@ -40,9 +40,10 @@ keeps the whole desktop in sync with the wallpaper.
   or mouse. Entries show a type/preview (image thumbnail or text/binary info with
   size/length metadata).
 - **OCR** — press `Mod+Shift+S`, drag a region on the focused output and the recognized
-  text (Tesseract, `rus+est+eng` by default) lands in the clipboard with a notification.
-  The region is read with an ensemble of preprocessing variants, so dark themes, low
-  contrast and small type stay readable.
+  text lands in the clipboard with a notification. The pipeline combines Tesseract
+  preprocessing variants with optional local RapidOCR (PP-OCRv5/v6 via ONNX Runtime) and
+  picks the best candidate by confidence, layout and script. Default languages are
+  `rus+est+eng`; override with `QS_OCR_LANGS`.
 - **Wallpapers** — a thumbnail ribbon of your wallpaper directory (`~/Pictures/Wallpapers` by
   default, override with `QS_WALLPAPERS_DIR`), plus desktop drag-and-drop for new images.
 - **OSD** — volume, brightness, microphone, Caps Lock and keyboard-layout changes replace
@@ -81,9 +82,10 @@ keeps the whole desktop in sync with the wallpaper.
 - **curl** — weather data from `api.open-meteo.com` (location via `ipwho.is`).
 - **fd** — recursive scan of the wallpaper directory.
 - **grim** — screen capture for OCR.
-- **ImageMagick** (`magick`) — crops the OCR selection.
+- **ImageMagick** (`magick`) — crops/preprocesses the OCR selection.
 - **Tesseract** with `tesseract-data-rus`, `tesseract-data-est` and
-  `tesseract-data-eng` — local OCR.
+  `tesseract-data-eng` — local OCR baseline and fallback.
+- **Python 3** — runs the OCR pipeline, benchmark and optional RapidOCR adapter.
 - **Google Sans** and **Material Symbols Rounded** — the default UI fonts.
 - Optional: **jq** for focused-output keybinds, **bat** for the bat color target,
   **libnotify** for timer completion notifications, **dbus** plus **systemd-inhibit** for
@@ -435,10 +437,11 @@ still land.
   `QS_LOCK_TIMEOUT` / `QS_MONITOR_OFF_TIMEOUT` (seconds).
 - **App theme files are overwritten.** Disable a target in App colors if you maintain that
   file by hand.
-- **OCR runs locally.** Tesseract reads the selected region; the default language set is
-  `rus+est+eng` and can be overridden with `QS_OCR_LANGS`. The recognition pipeline lives in
-  `scripts/ocr-pipeline.sh`; if that file is missing the shell falls back to a single
-  Tesseract pass.
+- **OCR runs locally.** The default language set is `rus+est+eng` and can be overridden with
+  `QS_OCR_LANGS`. `scripts/ocr-pipeline.sh` is the stable entry point; it delegates to
+  `scripts/ocr-pipeline.py`, which runs Tesseract candidates and, when available, the local
+  RapidOCR adapter from `.venv-ocr`. RapidOCR models/cache live in `.cache/ocr/`. If RapidOCR
+  is not installed, OCR falls back to Tesseract only.
 - Tested with Quickshell 0.3.2 and niri 26.04 on Arch Linux. Other versions may work but are
   not tested.
 
@@ -453,12 +456,13 @@ still land.
   palette fallback only).
 - **Clipboard issues:** ensure `wl-paste --watch cliphist store` daemons are running and
   `cliphist`, `wl-copy`, `wl-paste` are installed.
-- **OCR issues:** install `grim`, `imagemagick`, `tesseract` and the language packs; run
-  `tesseract --list-langs` to confirm `rus`, `est` and `eng`. The default language set is
-  `rus+est+eng`; override it with `QS_OCR_LANGS` (for example `QS_OCR_LANGS=eng+rus`).
-  Run `./scripts/ocr-selftest` to check the recognition pipeline, and
-  `QS_OCR_DEBUG=1 ./scripts/ocr-pipeline.sh <image> <WxH+X+Y> rus+est+eng` to see the score
-  of every candidate.
+- **OCR issues:** install `grim`, `imagemagick`, `tesseract`, Python 3 and the language
+  packs; run `tesseract --list-langs` to confirm `rus`, `est` and `eng`. The default
+  language set is `rus+est+eng`; override it with `QS_OCR_LANGS` (for example
+  `QS_OCR_LANGS=eng+rus`). Run `./scripts/ocr-setup` to install the optional local RapidOCR
+  venv, `./scripts/ocr-selftest` for the quick benchmark, `./scripts/ocr-selftest --full`
+  for edge cases, and `QS_OCR_DEBUG=1 ./scripts/ocr-pipeline.sh <image> <WxH+X+Y> rus+est+eng`
+  to inspect candidate scores.
 - **Theme/wallpaper issues:** verify `awww-daemon` is running, `QS_WALLPAPERS_DIR` points to
   an existing directory, and matugen writes to `style/Colors.json` if using Matugen scheme.
   Use `qs ipc call systemtheme apply` to force-regenerate app theme files.

@@ -21,3 +21,10 @@ quicksettings-state.json
 
 # zcode session artifacts
 .zcode/
+
+# optional local OCR engine and downloaded models
+.venv-ocr/
+.cache/ocr/
+
+__pycache__/
+*.pyc

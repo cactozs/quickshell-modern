@@ -115,6 +115,7 @@ Singleton {
         copyProc._text = text;
         copyProc.command = ["sh", "-c", 'printf %s "$1" | wl-copy', "sh", text];
         copyProc.running = true;
+        copyTimeout.restart();
     }
 
     function notify(title: string, body: string): void {
@@ -123,7 +124,7 @@ Singleton {
     }
 
     function preview(text: string): string {
-        const lines = text.split("\n")
+        const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\f/g, "\n").split("\n")
             .map(line => line.trim())
             .filter(line => line !== "");
         const clean = lines.join(" · ");
@@ -201,7 +202,7 @@ Singleton {
                 return;
             ocrTimeout.stop();
 
-            const text = ocrProc._text.trim();
+            const text = ocrProc._text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\f/g, "\n").replace(/\n+$/, "");
             if (exitCode === 2) {
                 root.notify("OCR", "No text found");
                 root._finish();
@@ -215,7 +216,7 @@ Singleton {
                 root._finish();
                 return;
             }
-            if (text === "") {
+            if (text.trim() === "") {
                 root.notify("OCR", "No text found");
                 root._finish();
                 return;
@@ -232,6 +233,7 @@ Singleton {
         onExited: (exitCode, exitStatus) => {
             if (root.phase !== "ocr")
                 return;
+            copyTimeout.stop();
             if (exitCode === 0)
                 root.notify("OCR", root.preview(copyProc._text));
             else
@@ -264,6 +266,19 @@ Singleton {
             root.phase = "idle";
             ocrProc.running = false;
             root.notify("OCR", "Text recognition timed out");
+            root._finish();
+        }
+    }
+
+    Timer {
+        id: copyTimeout
+
+        interval: 5000
+        onTriggered: {
+            if (root.phase !== "ocr" || !copyProc.running)
+                return;
+            copyProc.running = false;
+            root.notify("OCR", "Could not copy the text");
             root._finish();
         }
     }

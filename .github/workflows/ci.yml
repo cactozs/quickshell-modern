@@ -14,12 +14,16 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:base
     steps:
-      - name: Install Quickshell and git
-        run: pacman -Syu --noconfirm --needed quickshell git
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            quickshell git python imagemagick tesseract \
+            tesseract-data-rus tesseract-data-est tesseract-data-eng \
+            ttf-dejavu fontconfig
 
       - uses: actions/checkout@v7
 
-      - name: Lint QML
+      - name: Check project
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          /usr/lib/qt6/bin/qmllint $(git ls-files '*.qml' '*.js')
+          ./scripts/check-project
