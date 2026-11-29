@@ -128,9 +128,19 @@ def clean_text(text: str) -> str:
     return "\n".join(lines)
 
 
+def repair_code_text(text: str) -> str:
+    if "://" not in text:
+        return text
+    # Tesseract often misreads 'q' as 'g' in URL query params.
+    repaired = re.sub(r"([?&])g=", r"\1q=", text)
+    return repaired
+
+
 def make_candidate(source: str, engine: str, text: str, confidence: float, mass: float,
                    meta: dict | None = None) -> Candidate:
     text = clean_text(text)
+    if is_code_like(text):
+        text = repair_code_text(text)
     cyrillic, latin, estonian = script_flags(text)
     return Candidate(
         source=source,
