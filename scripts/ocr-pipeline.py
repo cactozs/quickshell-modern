@@ -58,7 +58,7 @@ PREPROCESS = {
     "sharp": ["-colorspace", "Gray", "-normalize", "-sharpen", "0x1"],
     "color": [],
 }
-PSMS = (6, 11)
+PSMS = (6, 7, 11)
 
 
 @dataclass
@@ -320,6 +320,9 @@ def collect_tesseract(processes: list[tuple[str, subprocess.Popen, Path, Path, o
 
 
 def start_rapid(crop: Path, languages: str) -> subprocess.Popen | None:
+    if env_flag("QS_OCR_DISABLE_RAPID"):
+        debug("RapidOCR disabled by QS_OCR_DISABLE_RAPID")
+        return None
     if not RAPID_PYTHON.is_file() or not RAPID_SCRIPT.is_file():
         debug("RapidOCR is not installed; using Tesseract only")
         return None
@@ -426,6 +429,8 @@ def candidate_score(candidate: Candidate, candidates: list[Candidate], languages
         score *= max(0.75, 1.0 - 0.03 * artifacts)
     if candidate.code_like:
         score *= 1.10 if candidate.engine == "rapid" else 0.90
+        if candidate.source.startswith("eng:") and candidate.latin and not candidate.cyrillic:
+            score *= 1.12
     else:
         score *= 1.08 if candidate.engine == "tesseract" else 1.00
         if candidate.engine == "rapid" and candidate.confidence >= 0.985:
@@ -557,6 +562,43 @@ def main() -> int:
         tesseract_candidates = collect_tesseract(tesseract_processes)
         rapid_candidates = collect_rapid(rapid_process)
         candidates = tesseract_candidates + rapid_candidates
+
+        # Short Latin words are a common Tesseract failure mode when Russian is
+        # enabled: "Tere" becomes "Теге".  If every candidate is Cyrillic-only
+        # and the text is short, retry Tesseract with Latin-script languages so
+        # the scorer can compare both scripts.
+        if "rus" in languages and languages.intersection({"est", "eng"}):
+            confident = [c for c in candidates if c.confidence * 100 >= min_confidence]
+            pool = confident or candidates
+            if pool and all(c.cyrillic and not c.latin for c in pool):
+                max_chars = max((c.chars for c in pool), default=0)
+                if max_chars <= 12:
+                    latin_langs = "+".join(l for l in ("est", "eng") if l in languages)
+                    debug(f"retrying with latin-only languages: {latin_langs}")
+                    extra = collect_tesseract(start_tesseract(variants, latin_langs, work))
+                    original_code_like = any(c.code_like for c in pool)
+                    for candidate in extra:
+                        if candidate.confidence < 0.60:
+                            continue
+                        if candidate.code_like and not original_code_like:
+                            continue
+                        candidate.source = f"latin:{candidate.source}"
+                        candidates.append(candidate)
+
+        # Extra language packs can degrade Tesseract on ASCII-heavy code/URLs.
+        # When the plausible candidates are code-like Latin text, give an
+        # English-only pass a chance to recover symbols like & and ?.
+        if "eng" in languages and len(languages) > 1:
+            confident = [c for c in candidates if c.confidence * 100 >= min_confidence]
+            pool = confident or candidates
+            if pool and all(c.code_like and c.latin and not c.cyrillic for c in pool):
+                debug("retrying with eng-only for code-like latin text")
+                extra = collect_tesseract(start_tesseract(variants, "eng", work))
+                for candidate in extra:
+                    if candidate.confidence < 0.60:
+                        continue
+                    candidate.source = f"eng:{candidate.source}"
+                    candidates.append(candidate)
 
         if DEBUG:
             for candidate in candidates:
